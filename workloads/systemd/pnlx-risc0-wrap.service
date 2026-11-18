@@ -17,6 +17,7 @@ Restart=on-failure
 RestartSec=5
 RuntimeDirectory=pnlx-risc0-wrap
 RuntimeDirectoryMode=0750
+RuntimeDirectoryPreserve=yes
 StateDirectory=pnlx-risc0-wrap
 StateDirectoryMode=0700
 
