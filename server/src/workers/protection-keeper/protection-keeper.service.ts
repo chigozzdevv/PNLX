@@ -21,10 +21,14 @@ export function protectionDecision(input: {side:"long"|"short";size:bigint;entry
   if (input.takeProfitPrice!==undefined && (input.side==="long" ? input.markPrice>=input.takeProfitPrice : input.markPrice<=input.takeProfitPrice)) return "take-profit";
 }
 
+const ERROR_LOG_INTERVAL_MS = 10 * 60_000;
+const MAX_TRACKED_ERRORS = 100;
+
 export class ProtectionKeeperService {
   private timer?: ReturnType<typeof setInterval>;
   private running=false;
   private cursor=0;
+  private readonly errorLoggedAt=new Map<string,number>();
   readonly status={lastStartedAt:0,lastCompletedAt:0,lastSuccessAt:0,failures:0,processed:0};
   constructor(private readonly executor:ExecutorService,private readonly closes:PositionClosesService,
     private readonly conditional:ConditionalOrdersService,private readonly onchain?:OnchainRelayService,
@@ -32,7 +36,7 @@ export class ProtectionKeeperService {
 
   start():void {
     if (this.timer) return;
-    const tick=()=>{void this.runOnce().catch(()=>{this.status.failures++;});};
+    const tick=()=>{void this.runOnce().catch((error)=>this.recordFailure("keeper run",error));};
     this.timer=setInterval(tick,this.intervalMs);
     (this.timer as {unref?:()=>void}).unref?.();
     tick();
@@ -42,18 +46,31 @@ export class ProtectionKeeperService {
     if(this.running)return;
     this.running=true;this.status.lastStartedAt=Date.now();
     try {
-      try {await this.closes.recoverPendingPairs();} catch {this.status.failures++;}
+      try {await this.closes.recoverPendingPairs();} catch (error) {this.recordFailure("pending pair recovery",error);}
       const positions=[...this.executor.store.positionLifecycle.values()].filter((position)=>position.status==="open");
       const count=Math.min(50,positions.length);
       for(let index=0;index<count;index++) {
         const position=positions[(this.cursor+index)%positions.length]!;
         if(position.status!=="open")continue;
         try {await this.protect(position);this.status.processed++;this.status.lastSuccessAt=Date.now();}
-        catch {this.status.failures++;}
+        catch (error) {this.recordFailure("position protection",error,position.positionCommitment);}
       }
       this.cursor=positions.length?(this.cursor+count)%positions.length:0;
       this.status.lastCompletedAt=Date.now();
     } finally {this.running=false;}
+  }
+
+  private recordFailure(stage:string,error:unknown,positionCommitment?:string):void {
+    this.status.failures++;
+    const message=error instanceof Error ? error.message : String(error);
+    const key=`${stage}:${message.split("\n",1)[0]}`;
+    const now=Date.now();
+    const last=this.errorLoggedAt.get(key);
+    if(last!==undefined && now-last<ERROR_LOG_INTERVAL_MS)return;
+    if(this.errorLoggedAt.size>=MAX_TRACKED_ERRORS)this.errorLoggedAt.clear();
+    this.errorLoggedAt.set(key,now);
+    const target=positionCommitment?` for ${positionCommitment.slice(0,18)}`:"";
+    console.error(`[ProtectionKeeperService] ${stage} failed${target}: ${message.slice(0,1_000)}`);
   }
 
   private async protect(position:PositionLifecycleRecord):Promise<void> {
