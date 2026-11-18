@@ -5,6 +5,7 @@ import type { ExecutorService } from "@/workers/executor/executor.service";
 import type { MongoProtocolStoreOptions } from "@/shared/mongo/store";
 import { createMatcher } from "@/workers/matcher/matcher.worker";
 import { MatcherJobService } from "@/workers/matcher/matcher-job.service";
+import { checkCpuWrapService } from "@/workers/risc0-matcher/risc0-proof";
 import type {
   CreateExternalSettlementInput,
   MatcherGateway,
@@ -18,6 +19,7 @@ export interface MatcherAppOptions {
   signerConfig?: Parameters<typeof createMatcher>[1];
   mongo?: MongoProtocolStoreOptions;
   token?: string;
+  cpuWrapSocket?: string;
 }
 
 export function createMatcherApp(options: MatcherAppOptions = {}): Router {
@@ -28,7 +30,7 @@ export function createMatcherApp(options: MatcherAppOptions = {}): Router {
   const jobs = MatcherJobService.memory((input) =>
     Promise.resolve(persistentMatcher.createSettlementTranscript(input))
   );
-  registerMatcherHealthRoute(router, options.token);
+  registerMatcherHealthRoute(router, options);
 
   router.add("POST", "/match/jobs", async (request) => {
     assertMatcherAuth(request, options.token);
@@ -67,7 +69,7 @@ export async function createMatcherAppAsync(options: MatcherAppOptions = {}): Pr
   const jobs = options.mongo
     ? await MatcherJobService.connect(options.mongo, processJob)
     : MatcherJobService.memory(processJob);
-  registerMatcherHealthRoute(router, options.token);
+  registerMatcherHealthRoute(router, options);
 
   router.add("POST", "/match/jobs", async (request) => {
     assertMatcherAuth(request, options.token);
@@ -94,15 +96,18 @@ export async function createMatcherAppAsync(options: MatcherAppOptions = {}): Pr
   return router;
 }
 
-function registerMatcherHealthRoute(router: Router, token: string | undefined): void {
-  router.add("GET", "/health", (request) => {
-    assertMatcherAuth(request, token);
-    return json({
+function registerMatcherHealthRoute(router: Router, options: Pick<MatcherAppOptions, "cpuWrapSocket" | "token">): void {
+  router.add("GET", "/health", async (request) => {
+    assertMatcherAuth(request, options.token);
+    const body = {
       ok: true,
       service: "pnlx-matcher",
       scope: "service-liveness",
       proofExecutionChecked: false,
-    });
+    };
+    if (options.cpuWrapSocket === undefined) return json(body);
+    const cpuWrap = await checkCpuWrapService(options.cpuWrapSocket);
+    return Response.json({ ...body, ok: cpuWrap.ok, checks: { cpuWrap } }, { status: cpuWrap.ok ? 200 : 503 });
   }, { public: true });
 }
 

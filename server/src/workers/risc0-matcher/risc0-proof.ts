@@ -607,6 +607,38 @@ function requestCpuWrapService(
   });
 }
 
+export interface CpuWrapServiceHealth {
+  ok: boolean;
+  detail: string;
+}
+
+export function checkCpuWrapService(socketPath: string | undefined, timeoutMs = 3_000): Promise<CpuWrapServiceHealth> {
+  if (!socketPath) return Promise.resolve({ ok: false, detail: "PNLX_RISC0_WRAP_SOCKET is not configured" });
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (health: CpuWrapServiceHealth) => {
+      if (settled) return;
+      settled = true;
+      resolve(health);
+    };
+    const request = httpRequest({ socketPath, path: "/health", method: "GET" }, (response) => {
+      response.resume();
+      const status = response.statusCode ?? 0;
+      if (status === 200) finish({ ok: true, detail: "reachable" });
+      else if (status === 501) finish({ ok: true, detail: "reachable; service has no health endpoint" });
+      else finish({ ok: false, detail: `wrap service returned HTTP ${status}` });
+    });
+    request.setTimeout(timeoutMs, () => {
+      finish({ ok: false, detail: "wrap service health check timed out" });
+      request.destroy();
+    });
+    request.on("error", (error: NodeJS.ErrnoException) => {
+      finish({ ok: false, detail: `wrap service unreachable${error.code ? ` (${error.code})` : ""}` });
+    });
+    request.end();
+  });
+}
+
 interface RunpodJobResponse {
   id?: string;
   status?: string;

@@ -39,8 +39,10 @@ export function registerHealthRoute(
         const response=await fetch(`${env.matcherServiceUrl.replace(/\/$/,"")}/health`,{
           signal:AbortSignal.timeout(5_000),headers:env.matcherServiceToken?{authorization:`Bearer ${env.matcherServiceToken}`}:{},
         });
-        checks.matcher={ok:response.ok};
-        await response.body?.cancel();
+        const body=await response.json().catch(()=>undefined) as {checks?:{cpuWrap?:{ok?:boolean;detail?:unknown}}}|undefined;
+        const cpuWrap=body?.checks?.cpuWrap;
+        checks.matcher={ok:response.ok,
+          ...(cpuWrap && cpuWrap.ok!==true && typeof cpuWrap.detail==="string"?{detail:`cpu wrap: ${cpuWrap.detail.slice(0,200)}`}:{})};
       })().catch(()=>{checks.matcher={ok:false,detail:"matcher read failed or timed out"};}));
     }
     await Promise.allSettled(jobs);

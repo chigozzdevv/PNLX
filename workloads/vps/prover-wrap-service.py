@@ -26,6 +26,15 @@ WRAP_LOCK = threading.Lock()
 
 
 class WrapHandler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path != "/health":
+            self.send_json(404, {"error_code": "NOT_FOUND"})
+            return
+        if not PROVER.is_file() or not os.access(PROVER, os.X_OK):
+            self.send_json(503, {"error_code": "PROVER_UNAVAILABLE"})
+            return
+        self.send_json(200, {"ok": True, "busy": WRAP_LOCK.locked()})
+
     def do_POST(self):
         if self.path != "/wrap":
             self.send_json(404, {"error_code": "NOT_FOUND"})

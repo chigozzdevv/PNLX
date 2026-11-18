@@ -12,6 +12,7 @@ const app = await createMatcherAppAsync({
   provider: env.matcherProvider,
   privateMatchingRequired: env.privateMatchingRequired,
   token: env.matcherApiToken,
+  cpuWrapSocket: env.proverBackend === "runpod" ? process.env.PNLX_RISC0_WRAP_SOCKET ?? "" : undefined,
 });
 const port = env.matcherPort;
 const hostname = process.env.MATCHER_HOST ?? "127.0.0.1";

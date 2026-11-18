@@ -1,4 +1,7 @@
 import { describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { loadEnv } from "@/config/env";
 import { registerHealthRoute } from "@/features/health/health.route";
 import { Router } from "@/shared/http/router";
@@ -68,6 +71,47 @@ describe("matcher health", () => {
       const denied = await api.handle(new Request("http://api.local/health/live"));
       expect(denied.status).toBe(503);
       expect(await denied.json()).toMatchObject({ ok: false, checks: { matcher: { ok: false } } });
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  test("reports the CPU wrap socket the RunPod prover depends on", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "pnlx-wrap-health-"));
+    const socket = join(dir, "prover.sock");
+    const wrap = Bun.serve({ unix: socket, fetch: (request) => new URL(request.url).pathname === "/health"
+      ? Response.json({ ok: true, busy: false }) : new Response(null, { status: 404 }) });
+    try {
+      const health = async (cpuWrapSocket: string) => {
+        const app = await createMatcherAppAsync({ cpuWrapSocket });
+        const response = await app.handle(new Request("http://matcher.local/health"));
+        return { status: response.status, body: await response.json() };
+      };
+      expect(await health(socket)).toEqual({ status: 200, body: { ok: true, service: "pnlx-matcher",
+        scope: "service-liveness", proofExecutionChecked: false, checks: { cpuWrap: { ok: true, detail: "reachable" } } } });
+      expect(await health(join(dir, "missing.sock"))).toMatchObject({ status: 503,
+        body: { ok: false, checks: { cpuWrap: { ok: false, detail: expect.stringMatching(/^wrap service unreachable \(\w+\)$/) } } } });
+      expect(await health("")).toMatchObject({ status: 503,
+        body: { ok: false, checks: { cpuWrap: { ok: false, detail: "PNLX_RISC0_WRAP_SOCKET is not configured" } } } });
+    } finally {
+      wrap.stop(true);
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("API live dependency check names an unreachable CPU wrap service", async () => {
+    const matcher = await createMatcherAppAsync({ cpuWrapSocket: join(tmpdir(), "pnlx-no-such-wrap.sock") });
+    const api = new Router();
+    registerHealthRoute(api, { ...loadEnv(), mongodbUri: "", oracleOnchainRequired: false,
+      settlementsOnchainRequired: false, privateMatchingRequired: true, matcherServiceUrl: "http://matcher.local" });
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) =>
+      matcher.handle(new Request(input, init))) as typeof fetch;
+    try {
+      const response = await api.handle(new Request("http://api.local/health/live"));
+      expect(response.status).toBe(503);
+      expect(await response.json()).toMatchObject({ ok: false,
+        checks: { matcher: { ok: false, detail: expect.stringMatching(/^cpu wrap: wrap service unreachable \(\w+\)$/) } } });
     } finally {
       globalThis.fetch = originalFetch;
     }
