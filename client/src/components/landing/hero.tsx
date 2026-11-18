@@ -53,7 +53,7 @@ export function Hero() {
         <div className={styles.actions}>
           <AppLink>Start trading</AppLink>
           <span className={styles.network}>
-            on <Image src="/landing/stellar.png" alt="Stellar" width={80} height={20} />
+            on <Image src="/landing/stellar.png" alt="Stellar" width={80} height={20} preload />
           </span>
         </div>
       </div>
