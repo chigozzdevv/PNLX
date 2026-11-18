@@ -36,6 +36,5 @@ export async function sendAlertEmail(config: AlertEmailConfig, message: AlertMes
     throw new Error("Resend alert request failed before a response was received.");
   }
   await response.body?.cancel();
-  // Provider error bodies can echo the recipient or the key, so only the status is reported.
   if (!response.ok) throw new Error(`Resend alert request failed (HTTP ${response.status}).`);
 }

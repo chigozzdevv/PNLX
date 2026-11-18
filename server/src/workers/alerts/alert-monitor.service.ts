@@ -107,7 +107,6 @@ export class AlertMonitorService {
   }
 }
 
-/** A reservation that has failed once stays reported until it settles or is retired, even between retries. */
 export function stuckBatchProbe(store: { batchExecutionRuns: Map<string, BatchExecutionRunRecord> }, graceMs = 5 * 60_000): AlertProbe {
   const firstFailedAt = new Map<string, number>();
   return {

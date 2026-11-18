@@ -587,7 +587,6 @@ const DEFAULT_COMMAND_TIMEOUT_MS = 45_000;
 const POST_SEND_SETTLE_MS = 3_500;
 const VISIBILITY_POLL_MS = 250;
 
-// Two consecutive SUCCESS reads before the next dependent call; capped at the former fixed pause.
 export async function waitForTransactionVisibility(
   readStatus: (timeoutMs: number) => Promise<unknown>,
   options: { maxMs?: number; intervalMs?: number; now?: () => number; sleep?: (ms: number) => Promise<void> } = {},
