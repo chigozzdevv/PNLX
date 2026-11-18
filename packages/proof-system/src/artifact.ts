@@ -27,6 +27,7 @@ export type ProverInput = Record<string, ProverValue>;
 export interface ProofArtifactOptions {
   name?: string;
   inputs?: ProverInput;
+  onCommand?: (command: string, milliseconds: number) => void;
 }
 
 interface ProofArtifactPlan {
@@ -175,7 +176,9 @@ export async function buildProofArtifactAsync(
     const plan = prepareProofArtifact(root, id, options, workspace);
     preparePrivateWitness(plan);
     for (const command of plan.commands) {
+      const startedAt = Date.now();
       await runAsync(command.command, command.args, plan.dir, plan.env);
+      options.onCommand?.(`${command.command} ${command.args[0]}`, Date.now() - startedAt);
     }
     const artifact = completeProofArtifact(plan);
     mkdirSync(output, { recursive: true, mode: 0o700 });

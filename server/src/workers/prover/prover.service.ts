@@ -408,9 +408,11 @@ export class ProverService implements Prover {
     return this.recordIntentValidity(plan, artifact);
   }
 
-  async proveIntentValidityAsync(input: IntentValidityProofInput): Promise<IntentValidityRecord> {
+  async proveIntentValidityAsync(
+    input: IntentValidityProofInput, onCommand?: ProofArtifactOptions["onCommand"],
+  ): Promise<IntentValidityRecord> {
     const plan = intentValidityProofPlan(input);
-    const artifact = await buildProofArtifactAsync(this.root, "intent-validity", plan.artifactOptions);
+    const artifact = await buildProofArtifactAsync(this.root, "intent-validity", { ...plan.artifactOptions, onCommand });
     return this.recordIntentValidity(plan, artifact);
   }
 

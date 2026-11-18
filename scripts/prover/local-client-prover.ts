@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { ProverService } from "@/workers/prover/prover.service";
+import { StepTimer } from "@/shared/observability/step-timer";
 import type { ProofMeta } from "@pnlx/protocol-types";
 import type { ProofArtifact } from "@pnlx/proof-system";
 
@@ -11,6 +12,7 @@ const PROOF_PATHS = new Set([
 ]);
 const MAX_ACTIVE_PROOFS = 2;
 const MAX_QUEUED_PROOFS = 8;
+const TIMING_LOGS = process.env.NODE_ENV !== "test";
 
 type LocalClientProver = Pick<ProverService,
   "artifactFor" | "proveDepositNote" | "proveSecureDepositNote" | "proveIntentValidityAsync" |
@@ -59,7 +61,9 @@ export function createLocalClientProverHandler(
         const input = await request.json() as Record<string, unknown>;
         // Proof/queue time can exceed Bun's default idle deadline. Child commands have their own deadlines.
         server?.timeout(request, 0);
+        const timer = new StepTimer();
         const response = await proofJobs.run(async () => {
+          timer.mark("queue");
           if (url.pathname === "/deposit-note") {
             const record = prover.proveDepositNote({
               amount: BigInt(String(input.amount)),
@@ -112,7 +116,7 @@ export function createLocalClientProverHandler(
               pathSiblings: requiredHexArray(input.pathSiblings, "pathSiblings"),
               rhoDigest: requiredHex(input.rhoDigest, "rhoDigest"),
               spendSecretDigest: requiredHex(input.spendSecretDigest, "spendSecretDigest"),
-            });
+            }, (command, milliseconds) => timer.add(command, milliseconds));
             return json(proofBundle(prover, record, record.proof));
           }
           if (url.pathname === "/position-close") {
@@ -178,6 +182,7 @@ export function createLocalClientProverHandler(
           }
           throw new Error("Unknown proof route");
         }, request.signal);
+        if (TIMING_LOGS) console.log(`[prover] ${url.pathname.slice(1)} ${response.status} in ${timer.summary()}`);
         return request.signal.aborted ? cancelledResponse() : response;
       }
       return cors(Response.json({ error: "not found" }, { status: 404 }));

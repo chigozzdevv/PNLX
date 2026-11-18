@@ -1,3 +1,4 @@
+import { createTradeTimer, logTradeTiming, type TradeTimer } from "@/lib/trade-timing";
 import {
   prepareWalletAssetDeposit,
   signRelayAndFinalizePreparedDeposit,
@@ -107,6 +108,7 @@ export interface SubmitTradeIntentInput {
   sizingPrice?: number;
   stopLossPrice?: number | null;
   takeProfitPrice?: number | null;
+  timer?: TradeTimer;
 }
 
 export interface SubmitTradeIntentResult {
@@ -132,6 +134,18 @@ export interface DepositPrivateMarginResult {
 }
 
 export async function submitTradeIntent(input: SubmitTradeIntentInput): Promise<SubmitTradeIntentResult> {
+  const timer = input.timer ?? createTradeTimer();
+  try {
+    const result = await submitTradeIntentTimed({ ...input, timer });
+    logTradeTiming(`[pnlx] order submitted in ${timer.summary()}`);
+    return result;
+  } catch (error) {
+    logTradeTiming(`[pnlx] order failed after ${timer.summary()}`);
+    throw error;
+  }
+}
+
+async function submitTradeIntentTimed(input: SubmitTradeIntentInput): Promise<SubmitTradeIntentResult> {
   markProgress(input, "hashing");
   const margin = usdcToProtocolAmount(input.margin, "Margin");
   const limitPrice = toPrice(input.limitPrice);
@@ -147,9 +161,11 @@ export async function submitTradeIntent(input: SubmitTradeIntentInput): Promise<
   const conditionalStrategy = normalizeConditionalStrategy(input, entryPrice);
 
   const health = await pnlxGet<HealthResponse>("/health", input.session.token);
+  input.timer?.step("health");
   setPrivateMarginNoteRuntimeScope(privateMarginNoteRuntimeScopeFromHealth(health));
   await unlockPrivateNoteBackup(input.session);
   await backUpExistingPrivateMarginNotes(input.session);
+  input.timer?.step("note backup");
 
   if (health.custody.required) {
     return submitCustodySharedTradeIntent({
@@ -301,6 +317,7 @@ async function submitCustodySharedTradeIntentUnlocked(
       );
     }
   }
+  input.timer?.step("membership");
   const sizes = allocations.map((allocation) =>
     protocolOrderSize(allocation.amount, input.leverage, input.sizingPrice ?? input.limitPrice),
   );
@@ -319,7 +336,9 @@ async function submitCustodySharedTradeIntentUnlocked(
 
   try {
     for (const plan of plans) await persistPreparedChange(plan);
+    input.timer?.step("change backup");
     const proofs = await provePreparedFragments(plans);
+    input.timer?.step("proof");
     for (const [index, plan] of plans.entries()) submitted.push(await submitPreparedCustodyFragment(plan, proofs[index]));
   } catch (error) {
     for (const plan of plans) releaseUnsubmittedPreparation(plan);
@@ -515,7 +534,9 @@ async function submitPreparedCustodyFragment(plan: PreparedCustodyFragment, proo
   const validityRecord = normalizeIntentValidity(proof.record);
   try {
     await registerProofBundle(proof, input.session.token);
+    input.timer?.step("proof upload");
     await checkPreparedInput(plan);
+    input.timer?.step("recheck");
     const conditionalPolicy = prepareConditionalIntentPolicy(plan.intentCommitment, input);
     markPrivateMarginSubmissionAttempted(input.allocation.note.commitment, plan.intentCommitment);
     plan.attempted = true;
@@ -524,6 +545,7 @@ async function submitPreparedCustodyFragment(plan: PreparedCustodyFragment, proo
       limitPrice: intent.limitPrice.toString(), margin: intent.margin.toString(), size: intent.size.toString() },
       validity: { ...validityRecord, currentBatch: validityRecord.currentBatch.toString(), expiryBatch: validityRecord.expiryBatch.toString() },
       conditionalPolicy }, input.session.token);
+    input.timer?.step("POST /intents");
     const submitted = intentRecordFromResponse(response);
     if (submitted.intentCommitment.toLowerCase() !== plan.intentCommitment.toLowerCase() ||
       submitted.ownerCommitment.toLowerCase() !== input.session.ownerCommitment.toLowerCase() || submitted.marketId !== input.market.marketId) {

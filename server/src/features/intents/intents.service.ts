@@ -9,6 +9,7 @@ import { assertAuthenticatedAccount } from "@/shared/http/auth-context";
 import { StaleMarginRootError } from "@/shared/protocol/stale-margin-root.error";
 import { assertSubmittedRelay } from "@/shared/protocol/onchain-submission";
 import { syncSecureNotesAsync } from "@/shared/protocol/secure-note-sync";
+import { StepTimer } from "@/shared/observability/step-timer";
 import type { ExecutorService } from "@/workers/executor/executor.service";
 import type { OnchainRelay, OnchainRelayResult } from "@/workers/onchain/onchain.model";
 import type { ProverService } from "@/workers/prover/prover.service";
@@ -19,6 +20,10 @@ import type {
 } from "@/features/intents/intents.model";
 
 const submissionLocks = new WeakMap<ProtocolStore, Map<Hex, Promise<unknown>>>();
+const TIMING_LOGS = process.env.NODE_ENV !== "test";
+function logTiming(line: string): void {
+  if (TIMING_LOGS) console.log(line);
+}
 async function settledInOrder<T extends readonly unknown[]>(work: { [K in keyof T]: Promise<T[K]> }): Promise<T> {
   const results = await Promise.allSettled(work);
   return results.map(settledValue) as unknown as T;
@@ -50,7 +55,21 @@ export class IntentsService {
 
   async submitDurable(input: CreateIntentInput, authenticated?: string, options: DurableIntentOptions = {}): Promise<IntentRecord> {
     this.validateUnsynced(input, authenticated);
+    const timer = new StepTimer();
+    const label = `intent ${input.validity.intentCommitment.slice(0, 18)}`;
+    try {
+      const record = await this.submitDurableLocked(input, options, timer);
+      logTiming(`[IntentsService] ${label} accepted in ${timer.summary()}`);
+      return record;
+    } catch (error) {
+      logTiming(`[IntentsService] ${label} failed after ${timer.summary()}: ${(error instanceof Error ? error.message : String(error)).slice(0, 300)}`);
+      throw error;
+    }
+  }
+
+  private submitDurableLocked(input: CreateIntentInput, options: DurableIntentOptions, timer: StepTimer): Promise<IntentRecord> {
     return this.withSubmissionLock(input.validity.intentCommitment, async () => {
+      timer.mark("lock");
       const store = this.executor.store;
       const existing = store.pendingIntentSubmissions.get(input.validity.intentCommitment);
       let pending: PendingIntentSubmission;
@@ -76,6 +95,7 @@ export class IntentsService {
           this.onchain?.enabled ? this.registered(input.validity.intentCommitment) : Promise.resolve(false),
         ] as const);
         registered = alreadyRegistered;
+        timer.mark("checks");
         this.assertCurrentMarginRoot(input.validity.marginRoot, historicalMarginRootVerified);
         store.recordProof(input.validity.proof);
         pending = { intentCommitment: input.validity.intentCommitment, createdAt: Date.now(),
@@ -90,7 +110,8 @@ export class IntentsService {
       await this.flush();
       registered ??= this.onchain?.enabled ? await this.registered(pending.intentCommitment) : false;
       if (!registered) await options.beforeSubmit?.();
-      return this.finishPreparedSubmission(pending, registered);
+      timer.mark("journal");
+      return this.finishPreparedSubmission(pending, registered, timer);
     });
   }
 
@@ -138,7 +159,9 @@ export class IntentsService {
     });
   }
 
-  private async finishPreparedSubmission(pending: PendingIntentSubmission, alreadyRegistered: boolean): Promise<IntentRecord> {
+  private async finishPreparedSubmission(
+    pending: PendingIntentSubmission, alreadyRegistered: boolean, timer?: StepTimer,
+  ): Promise<IntentRecord> {
     let relay: OnchainRelayResult | undefined;
     if (!alreadyRegistered) {
       try {
@@ -154,6 +177,11 @@ export class IntentsService {
       }
     }
     const submissionTxHash = relay?.relays.find((item) => item.functionName === "submit" && item.submitted)?.txHash;
+    const [verifyRelay, submitRelay] = relay?.relays ?? [];
+    if (timer && verifyRelay?.submittedAt && submitRelay?.submittedAt) {
+      timer.markAt("verify tx", verifyRelay.submittedAt);
+      timer.markAt("submit tx", submitRelay.submittedAt);
+    } else timer?.mark("chain submit");
     let submissionSequence: bigint | undefined;
     if (this.onchain?.enabled) {
       const onchain = this.onchain;
@@ -178,6 +206,7 @@ export class IntentsService {
       if (!settledValue(active)) {
         throw new Error("accepted intent is inactive; settlement reconciliation is required");
       }
+      timer?.mark("confirm");
     } else if (this.env.intentRegistryOnchainRequired) {
       throw new Error("intent registry requires on-chain relay");
     }
@@ -189,6 +218,7 @@ export class IntentsService {
     await this.flush();
     this.executor.store.removePendingIntentSubmission(pending.intentCommitment);
     await this.flush();
+    timer?.mark("save");
     return this.executor.store.intents.get(pending.intentCommitment)!;
   }
 
