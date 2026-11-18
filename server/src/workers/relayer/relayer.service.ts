@@ -114,7 +114,14 @@ export class RelayerService {
     if (sendsTransaction(command) && !txHash) {
       throw new Error("stellar relay did not return a transaction hash");
     }
-    if (this.usesDefaultCommandRunner && !this.asyncCommandRunner && sendsTransaction(command)) await delay(3_500);
+    if (this.usesDefaultCommandRunner && !this.asyncCommandRunner && sendsTransaction(command)) {
+      if (this.config.rpcUrl) {
+        await waitForTransactionVisibility((timeoutMs) =>
+          this.readRpcResult("getTransaction", { hash: txHash!.slice(2) }, timeoutMs).then((result) => result.status));
+      } else {
+        await delay(POST_SEND_SETTLE_MS);
+      }
+    }
     const tx: RelayedTx = {
       command,
       commandOutputDigest,
@@ -251,7 +258,9 @@ export class RelayerService {
     return [...hashes][0]!;
   }
 
-  private async readRpcResult(method: string, params: Record<string, unknown>): Promise<Record<string, unknown>> {
+  private async readRpcResult(
+    method: string, params: Record<string, unknown>, timeoutMs = this.commandTimeoutMs(),
+  ): Promise<Record<string, unknown>> {
     if (!this.config.rpcUrl) throw new Error("RPC URL is required for transaction reconciliation");
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -270,7 +279,7 @@ export class RelayerService {
         return body.result as Record<string, unknown>;
       };
       return await Promise.race([work(), new Promise<never>((_, reject) => {
-        timer = setTimeout(() => { controller.abort(); reject(new Error("transaction reconciliation deadline exceeded")); }, this.commandTimeoutMs());
+        timer = setTimeout(() => { controller.abort(); reject(new Error("transaction reconciliation deadline exceeded")); }, timeoutMs);
       })]);
     } finally { clearTimeout(timer); }
   }
@@ -575,6 +584,31 @@ function parseInvokePayload(payload: unknown): StellarInvokePayload {
 }
 
 const DEFAULT_COMMAND_TIMEOUT_MS = 45_000;
+const POST_SEND_SETTLE_MS = 3_500;
+const VISIBILITY_POLL_MS = 250;
+
+// Two consecutive SUCCESS reads before the next dependent call; capped at the former fixed pause.
+export async function waitForTransactionVisibility(
+  readStatus: (timeoutMs: number) => Promise<unknown>,
+  options: { maxMs?: number; intervalMs?: number; now?: () => number; sleep?: (ms: number) => Promise<void> } = {},
+): Promise<boolean> {
+  const now = options.now ?? Date.now;
+  const sleepFor = options.sleep ?? delay;
+  const deadline = now() + (options.maxMs ?? POST_SEND_SETTLE_MS);
+  let confirmations = 0;
+  while (now() < deadline) {
+    try {
+      confirmations = await readStatus(Math.max(1, deadline - now())) === "SUCCESS" ? confirmations + 1 : 0;
+    } catch {
+      confirmations = 0;
+    }
+    if (confirmations >= 2) return true;
+    const remaining = deadline - now();
+    if (remaining <= 0) break;
+    await sleepFor(Math.min(options.intervalMs ?? VISIBILITY_POLL_MS, remaining));
+  }
+  return false;
+}
 const RELAYER_COMMAND_WORKER = new URL("./relayer-command.worker.mjs", import.meta.url).pathname;
 
 function defaultCommandRunner(
