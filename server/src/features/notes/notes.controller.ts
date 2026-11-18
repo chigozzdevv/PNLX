@@ -21,10 +21,10 @@ export class NotesController {
     return json({ status: await this.notes.depositAssetStatus(parseAssetDepositStatus(request), authenticatedAddress(request)) });
   }
 
-  membership(request: Request): Response {
+  async membership(request: Request): Promise<Response> {
     const commitment = new URL(request.url).searchParams.get("commitment");
     if (!commitment) throw new Error("commitment is required");
-    return json({ note: this.notes.membership(commitment as `0x${string}`) });
+    return json({ note: await this.notes.membership(commitment as `0x${string}`) });
   }
 
   addressDigest(request: Request): Response {

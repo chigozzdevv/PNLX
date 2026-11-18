@@ -1,4 +1,5 @@
 import { assertAuthenticatedAccount } from "@/shared/http/auth-context";
+import { syncSecureNotesAsync } from "@/shared/protocol/secure-note-sync";
 import { contractPublicInputHash, publicField, publicU128 } from "@pnlx/proof-system";
 import { hashFields, secureMarginRoot } from "@pnlx/crypto";
 import { withPositionMutation } from "@/shared/protocol/position-mutation";
@@ -83,8 +84,8 @@ export class NotesService {
     };
   }
 
-  membership(commitment: Hex): DepositNoteResult {
-    this.syncSecureNotes();
+  async membership(commitment: Hex): Promise<DepositNoteResult> {
+    if (this.env.assetCustodyRequired) await syncSecureNotesAsync(this.requireOnchain(), this.executor.store);
     if (!this.executor.store.marginCommitments.has(commitment)) {
       throw new Error("margin note not found");
     }

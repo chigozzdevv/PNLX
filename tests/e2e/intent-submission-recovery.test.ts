@@ -20,6 +20,73 @@ const env = { intentRegistryOnchainRequired: true };
 const prover = { assertBoundProof() {} };
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { force: true, recursive: true }); });
 
+describe("durable intent submission reads", () => {
+  function tracked(store: ProtocolStore, input: ReturnType<typeof fixture>, overrides: Record<string, unknown> = {}) {
+    const timeline: string[] = [];
+    let registered = false;
+    const read = <T>(name: string, value: () => T) => async () => {
+      timeline.push(`start ${name}`);
+      await Bun.sleep(5);
+      timeline.push(`end ${name}`);
+      return value();
+    };
+    const onchain = { ...chain(store, input, { registered: () => registered, submit: () => { registered = true; } }),
+      isSecureNoteRootKnownAsync: read("root", () => true),
+      isSecureNullifierSpentAsync: read("nullifier", () => false),
+      isIntentRegisteredAsync: read("registered", () => registered),
+      intentMatchingPayloadCommitmentAsync: read("payload", () => input.validity.matchingPayloadCommitment),
+      intentSubmissionSequenceAsync: read("sequence", () => 7n),
+      isIntentActiveAsync: read("active", () => true),
+      ...overrides };
+    return { onchain, timeline };
+  }
+  const overlapping = (timeline: string[], names: string[]) => {
+    const lastStart = Math.max(...names.map((name) => timeline.indexOf(`start ${name}`)));
+    const firstEnd = Math.min(...names.map((name) => timeline.indexOf(`end ${name}`)));
+    return names.every((name) => timeline.includes(`start ${name}`)) && lastStart < firstEnd;
+  };
+
+  test("pre-submit checks and post-submit confirmations each run as one parallel round", async () => {
+    const store = new FileProtocolStore(statePath());
+    store.addMarginCommitment(key("source-note"));
+    const input = fixture(store);
+    const { onchain, timeline } = tracked(store, input);
+    const service = new IntentsService(new ExecutorService({}, store), prover as never, onchain as never, env);
+    const record = await service.submitDurable(input, input.intent.owner);
+    expect(record.submissionSequence).toBe(7n);
+    expect(store.orderLifecycle.get(input.validity.intentCommitment)?.status).toBe("open");
+    const confirmations = timeline.slice(timeline.indexOf("end registered") + 1);
+    expect(overlapping(timeline, ["root", "nullifier", "registered"])).toBe(true);
+    expect(overlapping(confirmations, ["registered", "payload", "sequence", "active"])).toBe(true);
+  });
+
+  test("keeps the original error order when several confirmation reads fail", async () => {
+    const store = new FileProtocolStore(statePath());
+    store.addMarginCommitment(key("source-note"));
+    const input = fixture(store);
+    const { onchain } = tracked(store, input, {
+      submitIntentAsync: async () => ({ relays: [{ functionName: "submit", submitted: true, txHash: key("lost") }] }),
+      intentMatchingPayloadCommitmentAsync: async () => { throw new Error("unknown intent"); },
+      intentSubmissionSequenceAsync: async () => { throw new Error("intent submission sequence unavailable"); },
+    });
+    const service = new IntentsService(new ExecutorService({}, store), prover as never, onchain as never, env);
+    await expect(service.submitDurable(input, input.intent.owner)).rejects.toThrow("intent registry acceptance is not confirmed");
+    expect(store.pendingIntentSubmissions.size).toBe(1);
+  });
+
+  test("reports a stale margin root before a spent nullifier, as before", async () => {
+    const store = new FileProtocolStore(statePath());
+    store.addMarginCommitment(key("source-note"));
+    const input = fixture(store);
+    const { onchain } = tracked(store, input, {
+      isSecureNoteRootKnownAsync: async () => false,
+      isSecureNullifierSpentAsync: async () => true,
+    });
+    const service = new IntentsService(new ExecutorService({}, store), prover as never, onchain as never, env);
+    await expect(service.submitDurable(input, input.intent.owner)).rejects.toThrow("margin root");
+    expect(store.pendingIntentSubmissions.size).toBe(0);
+  });
+});
 describe("prepared intent write-ahead recovery", () => {
   test("an accepted intent survives a restart and changed note root with its exact private seed", async () => {
     const path = statePath();

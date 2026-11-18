@@ -45,6 +45,7 @@ type RelayKind =
   | "funding-settlement"
   | "contract-invoke";
 
+const SECURE_NOTE_LEAF_READ_CONCURRENCY = 8;
 export class OnchainRelayService implements OnchainRelay {
   constructor(
     private readonly relayer: RelayerService,
@@ -244,6 +245,35 @@ export class OnchainRelayService implements OnchainRelay {
     return { commitments, root };
   }
 
+  async secureNoteSnapshotAsync(cached: Hex[] = []): Promise<{ commitments: Hex[]; root: Hex }> {
+    if (!this.config.enabled) throw new Error("secure notes require on-chain relay");
+    const pool = contractId(this.deployment(), "shielded-pool");
+    const read = async (functionName: string, args: string[] = []) => (await this.relayer.readAsync({
+      kind: "contract-invoke",
+      payload: { args, contractId: pool, functionName, send: "no" },
+    })).output;
+    const root = parseHex32(await read("secure_note_root"), "secure note root");
+    if (secureMarginRoot(cached) === root) return { commitments: [...cached], root };
+    const count = Number(parseInteger(await read("secure_note_count"), "secure note count"));
+    if (!Number.isSafeInteger(count) || count < 0 || count > (1 << 20)) {
+      throw new Error("invalid secure note count");
+    }
+    const appendFrom = async (prefix: Hex[]) => {
+      const commitments = [...prefix];
+      for (let start = commitments.length; start < count; start += SECURE_NOTE_LEAF_READ_CONCURRENCY) {
+        const indices = Array.from({ length: Math.min(SECURE_NOTE_LEAF_READ_CONCURRENCY, count - start) }, (_, offset) => start + offset);
+        commitments.push(...await Promise.all(indices.map(async (index) =>
+          parseHex32(await read("secure_note_leaf", ["--index", String(index)]), `secure note leaf ${index}`))));
+      }
+      return commitments;
+    };
+    let commitments = cached.length <= count ? await appendFrom(cached) : [];
+    if (secureMarginRoot(commitments) !== root) commitments = await appendFrom([]);
+    if (secureMarginRoot(commitments) !== root) {
+      throw new Error("on-chain secure note tree does not match its leaves");
+    }
+    return { commitments, root };
+  }
   submitIntent(record: IntentRecord): OnchainRelayResult {
     if (!this.config.enabled) return empty();
     return {

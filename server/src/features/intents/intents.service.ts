@@ -8,6 +8,7 @@ import type { ServerEnv } from "@/config/env";
 import { assertAuthenticatedAccount } from "@/shared/http/auth-context";
 import { StaleMarginRootError } from "@/shared/protocol/stale-margin-root.error";
 import { assertSubmittedRelay } from "@/shared/protocol/onchain-submission";
+import { syncSecureNotesAsync } from "@/shared/protocol/secure-note-sync";
 import type { ExecutorService } from "@/workers/executor/executor.service";
 import type { OnchainRelay, OnchainRelayResult } from "@/workers/onchain/onchain.model";
 import type { ProverService } from "@/workers/prover/prover.service";
@@ -18,6 +19,14 @@ import type {
 } from "@/features/intents/intents.model";
 
 const submissionLocks = new WeakMap<ProtocolStore, Map<Hex, Promise<unknown>>>();
+async function settledInOrder<T extends readonly unknown[]>(work: { [K in keyof T]: Promise<T[K]> }): Promise<T> {
+  const results = await Promise.allSettled(work);
+  return results.map(settledValue) as unknown as T;
+}
+function settledValue<T>(result: PromiseSettledResult<T>): T {
+  if (result.status === "rejected") throw result.reason;
+  return result.value;
+}
 
 export interface DurableIntentOptions {
   replacementOf?: Hex;
@@ -40,14 +49,16 @@ export class IntentsService {
   }
 
   async submitDurable(input: CreateIntentInput, authenticated?: string, options: DurableIntentOptions = {}): Promise<IntentRecord> {
-    this.validate(input, authenticated);
+    this.validateUnsynced(input, authenticated);
     return this.withSubmissionLock(input.validity.intentCommitment, async () => {
       const store = this.executor.store;
       const existing = store.pendingIntentSubmissions.get(input.validity.intentCommitment);
       let pending: PendingIntentSubmission;
+      let registered: boolean | undefined;
       if (existing) {
         assertIdenticalIntentSubmission(existing, { ...existing, intent: input.intent, validity: input.validity,
           conditionalPolicy: input.conditionalPolicy, replacementOf: options.replacementOf });
+        await this.syncSecureNotesAsync();
         pending = existing;
       } else {
         const local = store.intents.get(input.validity.intentCommitment);
@@ -59,10 +70,12 @@ export class IntentsService {
           await this.persistConditionalPolicy(input);
           return local;
         }
-        const historicalMarginRootVerified = await this.verifyOnchainMarginRoot(
-          input.validity.marginRoot,
-          input.validity.noteNullifier,
-        );
+        const [, historicalMarginRootVerified, alreadyRegistered] = await settledInOrder([
+          this.syncSecureNotesAsync(),
+          this.verifyOnchainMarginRoot(input.validity.marginRoot, input.validity.noteNullifier),
+          this.onchain?.enabled ? this.registered(input.validity.intentCommitment) : Promise.resolve(false),
+        ] as const);
+        registered = alreadyRegistered;
         this.assertCurrentMarginRoot(input.validity.marginRoot, historicalMarginRootVerified);
         store.recordProof(input.validity.proof);
         pending = { intentCommitment: input.validity.intentCommitment, createdAt: Date.now(),
@@ -75,7 +88,7 @@ export class IntentsService {
       }
       await this.persistConditionalPolicy(input);
       await this.flush();
-      const registered = this.onchain?.enabled ? await this.registered(pending.intentCommitment) : false;
+      registered ??= this.onchain?.enabled ? await this.registered(pending.intentCommitment) : false;
       if (!registered) await options.beforeSubmit?.();
       return this.finishPreparedSubmission(pending, registered);
     });
@@ -88,7 +101,8 @@ export class IntentsService {
         if (!this.executor.store.pendingIntentSubmissions.has(pending.intentCommitment)) return;
         // Never submit an order merely because the process restarted.
         if (!this.onchain?.enabled || !await this.registered(pending.intentCommitment)) return;
-        this.validate({ intent: pending.intent, validity: pending.validity });
+        await this.syncSecureNotesAsync();
+        this.validateUnsynced({ intent: pending.intent, validity: pending.validity });
         await this.finishPreparedSubmission(pending, true);
         recovered++;
       });
@@ -142,17 +156,26 @@ export class IntentsService {
     const submissionTxHash = relay?.relays.find((item) => item.functionName === "submit" && item.submitted)?.txHash;
     let submissionSequence: bigint | undefined;
     if (this.onchain?.enabled) {
-      if (!await this.registered(pending.intentCommitment)) throw new Error("intent registry acceptance is not confirmed");
-      if (!this.onchain.intentMatchingPayloadCommitmentAsync || !this.onchain.isIntentActiveAsync) {
-        throw new Error("exact intent registry recovery readers are required");
-      }
-      const payload = await this.onchain.intentMatchingPayloadCommitmentAsync(pending.intentCommitment);
-      if (payload !== pending.prepared.record.matchingPayloadCommitment) throw new Error("registered intent matching payload mismatch");
-      submissionSequence = this.onchain.intentSubmissionSequenceAsync
-        ? await this.onchain.intentSubmissionSequenceAsync(pending.intentCommitment)
-        : this.onchain.intentSubmissionSequence?.(pending.intentCommitment);
+      const onchain = this.onchain;
+      const commitment = pending.intentCommitment;
+      const readers = onchain.intentMatchingPayloadCommitmentAsync && onchain.isIntentActiveAsync
+        ? { payload: onchain.intentMatchingPayloadCommitmentAsync.bind(onchain), active: onchain.isIntentActiveAsync.bind(onchain) }
+        : undefined;
+      const needsActive = !this.executor.store.intents.has(commitment);
+      const [registered, payload, sequence, active] = await Promise.allSettled([
+        this.registered(commitment),
+        readers ? readers.payload(commitment) : Promise.resolve(undefined),
+        readers ? (onchain.intentSubmissionSequenceAsync
+          ? onchain.intentSubmissionSequenceAsync(commitment)
+          : Promise.resolve().then(() => onchain.intentSubmissionSequence?.(commitment))) : Promise.resolve(undefined),
+        readers && needsActive ? readers.active(commitment) : Promise.resolve(true),
+      ]);
+      if (!settledValue(registered)) throw new Error("intent registry acceptance is not confirmed");
+      if (!readers) throw new Error("exact intent registry recovery readers are required");
+      if (settledValue(payload) !== pending.prepared.record.matchingPayloadCommitment) throw new Error("registered intent matching payload mismatch");
+      submissionSequence = settledValue(sequence);
       if (submissionSequence === undefined || submissionSequence <= 0n) throw new Error("confirmed intent submission sequence is required");
-      if (!this.executor.store.intents.has(pending.intentCommitment) && !await this.onchain.isIntentActiveAsync(pending.intentCommitment)) {
+      if (!settledValue(active)) {
         throw new Error("accepted intent is inactive; settlement reconciliation is required");
       }
     } else if (this.env.intentRegistryOnchainRequired) {
@@ -215,8 +238,10 @@ export class IntentsService {
 
   async proveAndSubmitDurable(input: ProveAndSubmitIntentInput, authenticated?: string): Promise<ProveAndSubmitIntentResult> {
     assertAuthenticatedAccount(authenticated, input.intent.owner, "owner");
-    this.syncSecureNotes();
-    const historicalMarginRootVerified = await this.verifyOnchainMarginRoot(input.marginRoot, input.intent.noteNullifier);
+    const [, historicalMarginRootVerified] = await settledInOrder([
+      this.syncSecureNotesAsync(),
+      this.verifyOnchainMarginRoot(input.marginRoot, input.intent.noteNullifier),
+    ] as const);
     this.assertCurrentMarginRoot(input.marginRoot, historicalMarginRootVerified);
     const validity = this.prover.proveIntentValidityAsync
       ? await this.prover.proveIntentValidityAsync(input) : this.prover.proveIntentValidity(input);
@@ -225,6 +250,10 @@ export class IntentsService {
 
   validate(input: CreateIntentInput, authenticated?: string): void {
     this.syncSecureNotes();
+    this.validateUnsynced(input, authenticated);
+  }
+
+  private validateUnsynced(input: CreateIntentInput, authenticated?: string): void {
     const { intent, validity } = input;
     assertAuthenticatedAccount(authenticated, intent.owner, "owner");
     const expectedCommitment = commitIntent(intent);
@@ -341,15 +370,22 @@ export class IntentsService {
     }
   }
 
+  private async syncSecureNotesAsync(): Promise<void> {
+    if (!this.onchain?.enabled || !this.env.intentRegistryOnchainRequired) return;
+    await syncSecureNotesAsync(this.onchain, this.executor.store);
+  }
+
   private async verifyOnchainMarginRoot(root: Hex, noteNullifier: Hex): Promise<boolean> {
     if (!this.env.intentRegistryOnchainRequired) return false;
     if (!this.onchain?.enabled || !this.onchain.isSecureNoteRootKnownAsync || !this.onchain.isSecureNullifierSpentAsync) {
       throw new Error("on-chain secure note recovery readers are required");
     }
-    if (!await this.onchain.isSecureNoteRootKnownAsync(root)) throw new StaleMarginRootError();
-    if (await this.onchain.isSecureNullifierSpentAsync(noteNullifier)) {
-      throw new Error("intent note nullifier is already spent");
-    }
+    const [known, spent] = await settledInOrder([
+      this.onchain.isSecureNoteRootKnownAsync(root),
+      this.onchain.isSecureNullifierSpentAsync(noteNullifier),
+    ] as const);
+    if (!known) throw new StaleMarginRootError();
+    if (spent) throw new Error("intent note nullifier is already spent");
     return true;
   }
 

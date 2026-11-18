@@ -1,4 +1,5 @@
 import { createECDH, createHash } from "node:crypto";
+import { syncSecureNotesAsync } from "@/shared/protocol/secure-note-sync";
 import {
   digestToFieldHex,
   ownerCommitment,
@@ -183,7 +184,7 @@ export class MakerLiquidityService {
       .filter((intent) => this.executor.store.orderLifecycle.get(intent.intentCommitment)?.status === "open")
       .sort((left, right) => left.intentCommitment.localeCompare(right.intentCommitment));
     if (openClientIntents.length === 0) return { created: 0, skipped: 0 };
-    this.syncMakerMarginCommitments();
+    await this.syncMakerMarginCommitments();
     const backing = this.env.makerWalletAddress
       ? await this.currentVaultBacking()
       : undefined;
@@ -371,7 +372,7 @@ export class MakerLiquidityService {
       input.margin,
       input.clientIntent.intentCommitment,
     );
-    this.syncMakerMarginCommitments();
+    await this.syncMakerMarginCommitments();
     const membershipProof = this.executor.store.marginMembershipProof(input.note.commitment);
     const intent: TradeIntent = {
       batchId: input.batchId,
@@ -617,13 +618,9 @@ export class MakerLiquidityService {
     }
   }
 
-  private syncMakerMarginCommitments(): void {
+  private async syncMakerMarginCommitments(): Promise<void> {
     if (!this.onchain?.enabled) return;
-    if (!this.onchain.secureNoteSnapshot) throw new Error("secure note reader unavailable");
-    const snapshot = this.onchain.secureNoteSnapshot([...this.executor.store.marginCommitments]);
-    if (snapshot.root !== this.executor.store.marginMembershipRoot()) {
-      this.executor.store.replaceMarginCommitments(snapshot.commitments);
-    }
+    await syncSecureNotesAsync(this.onchain, this.executor.store);
   }
 
   private ensureMakerAccountKeys(notes: StoredMakerNote[]): boolean {
