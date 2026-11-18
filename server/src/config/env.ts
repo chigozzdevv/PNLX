@@ -3,6 +3,8 @@ import { join } from "node:path";
 import { DEFAULT_SMOKE_MARKET_SYMBOLS, SUPPORTED_PERP_ASSETS } from "@/config/assets";
 
 export interface ServerEnv {
+  alertEmailFrom: string;
+  alertEmailTo: string[];
   authRequired: boolean;
   authSessionSecret: string;
   batchExecutorEnabled: boolean;
@@ -71,6 +73,7 @@ export interface ServerEnv {
   pythFeedIds: Record<string, string>;
   pythApiKey: string;
   pythHermesApiKey: string;
+  resendApiKey: string;
   pythHermesUrl: string;
   risc0DevMode: boolean;
   smokeMarketSymbols: string[];
@@ -114,6 +117,8 @@ export function loadEnv(options: { validateRuntime?: boolean } = {}): ServerEnv 
   );
 
   return {
+    alertEmailFrom: value("ALERT_EMAIL_FROM", "PNLX <pnlx.updates@muwa.io>"),
+    alertEmailTo: listValue("ALERT_EMAIL_TO", [], { uppercase: false }),
     authRequired,
     authSessionSecret,
     batchExecutorEnabled: booleanValue("BATCH_EXECUTOR_ENABLED", persistentByDefault),
@@ -191,6 +196,7 @@ export function loadEnv(options: { validateRuntime?: boolean } = {}): ServerEnv 
     pythFeedIds,
     pythApiKey: value("PYTH_API_KEY", ""),
     pythHermesApiKey: value("PYTH_HERMES_API_KEY", ""),
+    resendApiKey: value("RESEND_API_KEY", ""),
     pythHermesUrl: value("PYTH_HERMES_URL", "https://hermes.pyth.network"),
     risc0DevMode: booleanValue("RISC0_DEV_MODE", false),
     smokeMarketSymbols: listValue("PNLX_SMOKE_MARKETS", DEFAULT_SMOKE_MARKET_SYMBOLS),

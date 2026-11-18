@@ -34,6 +34,14 @@ import { LiquidationsService } from "@/features/liquidations/liquidations.servic
 import { PositionClosesService } from "@/features/position-closes/position-closes.service";
 import { ConditionalOrdersService } from "@/features/conditional-orders/conditional-orders.service";
 import { ProtectionKeeperService } from "@/workers/protection-keeper/protection-keeper.service";
+import { sendAlertEmail } from "@/workers/alerts/alert-email";
+import {
+  AlertMonitorService,
+  matcherHealthProbe,
+  persistenceProbe,
+  stuckBatchProbe,
+  type AlertProbe,
+} from "@/workers/alerts/alert-monitor.service";
 import { createExecutor, createExecutorAsync } from "@/workers/executor/executor.worker";
 import type { ExecutorService } from "@/workers/executor/executor.service";
 import { createBatchExecutor } from "@/workers/batch-executor/batch-executor.worker";
@@ -51,6 +59,7 @@ import { createProver } from "@/workers/prover/prover.worker";
 import { createRelayer } from "@/workers/relayer/relayer.worker";
 
 export interface AppRuntime {
+  alerts?: AlertMonitorService;
   batchExecutor: BatchExecutorService;
   executor: ExecutorService;
   fundingEngine: FundingEngineService;
@@ -279,13 +288,31 @@ function buildAppRuntime(env: ReturnType<typeof loadEnv>, executor: ExecutorServ
   });
 
   const intents = new IntentsService(executor, prover, onchain, env);
-  const runtime = { batchExecutor, executor, fundingEngine, liquidationAutomation, protectionKeeper, liquidityHistory, router,
+  const runtime = { alerts: createAlertMonitor(env, executor), batchExecutor, executor, fundingEngine,
+    liquidationAutomation, protectionKeeper, liquidityHistory, router,
     recoverPendingIntents: () => intents.recoverPendingIntents() };
   if (startWorkers) startRuntimeWorkers(runtime, env);
   return runtime;
 }
 
+function createAlertMonitor(env: ReturnType<typeof loadEnv>, executor: ExecutorService): AlertMonitorService | undefined {
+  if (!env.resendApiKey || env.alertEmailTo.length === 0) return undefined;
+  const store = executor.store as ExecutorService["store"] & Partial<{ persistenceStatus(): { healthy: boolean } }>;
+  const probes: AlertProbe[] = [stuckBatchProbe(store)];
+  if (env.privateMatchingRequired && env.matcherServiceUrl) {
+    probes.push(matcherHealthProbe(env.matcherServiceUrl, env.matcherServiceToken || undefined));
+  }
+  if (typeof store.persistenceStatus === "function") {
+    probes.push(persistenceProbe(store as { persistenceStatus(): { healthy: boolean } }));
+  }
+  const email = { apiKey: env.resendApiKey, from: env.alertEmailFrom, to: env.alertEmailTo };
+  return new AlertMonitorService(probes, (message) => sendAlertEmail(email, message), {
+    context: `Network: ${env.stellarNetwork}, database: ${env.mongodbDatabase}`,
+  });
+}
+
 function startRuntimeWorkers(runtime: AppRuntime, env: ReturnType<typeof loadEnv>): void {
+  if (env.nodeEnv !== "test") runtime.alerts?.start();
   if (env.nodeEnv !== "test" && env.fundingPremiumMode === "impact-twap") runtime.fundingEngine.startSampling();
   if (env.fundingEngineEnabled) runtime.fundingEngine.start();
   if (env.batchExecutorEnabled) runtime.batchExecutor.start();
