@@ -4,6 +4,7 @@ import { ArrowRight, ChevronDown, CircleAlert, LoaderCircle, X } from "lucide-re
 import { useEffect, useId, useRef, useState, type CSSProperties, type PointerEvent } from "react";
 import type { OrderTicketSubmitInput } from "@/components/order-ticket";
 import { formatNumber, formatUsdc, formatUsd } from "@/lib/format";
+import type { TradeSubmitStage } from "@/lib/trade-submit";
 import styles from "./order-review-dialog.module.css";
 
 export interface OrderReview {
@@ -26,13 +27,23 @@ interface OrderReviewDialogProps {
   onClose: () => void;
   onConfirm: () => Promise<void>;
   review: OrderReview;
+  stage?: TradeSubmitStage;
   submitting: boolean;
 }
+
+const STAGE_LABELS: Record<TradeSubmitStage, string> = {
+  done: "Order accepted",
+  hashing: "Preparing order…",
+  matching: "Verifying on-chain…",
+  proving: "Generating proof…",
+  shielding: "Locking margin…",
+  signing: "Authorizing…",
+};
 
 const FINISH_AT = 88;
 const COMPLETION_MS = 180;
 
-export function OrderReviewDialog({ error, onClose, onConfirm, review, submitting }: OrderReviewDialogProps) {
+export function OrderReviewDialog({ error, onClose, onConfirm, review, stage, submitting }: OrderReviewDialogProps) {
   const titleId = useId();
   const detailsId = useId();
   const noticeId = useId();
@@ -52,7 +63,7 @@ export function OrderReviewDialog({ error, onClose, onConfirm, review, submittin
   const sideLabel = review.input.side === "long" ? "Long" : "Short";
   const marketOrder = review.input.orderType === "market";
   const hasProtection = Boolean(review.input.takeProfitPrice || review.input.stopLossPrice);
-  const sliderLabel = submitting ? "Submitting…" : `Slide to ${sideLabel}`;
+  const sliderLabel = submitting ? (stage ? STAGE_LABELS[stage] : "Submitting…") : `Slide to ${sideLabel}`;
 
   useEffect(() => {
     confirmRef.current = onConfirm;

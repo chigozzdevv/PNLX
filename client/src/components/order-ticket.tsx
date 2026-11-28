@@ -75,6 +75,7 @@ export function OrderTicket({
   const [submitSuccess, setSubmitSuccess] = useState<string | undefined>();
   const [submitting, setSubmitting] = useState(false);
   const submittingRef = useRef(false);
+  const [submitStage, setSubmitStage] = useState<TradeSubmitStage | undefined>();
   const [review, setReview] = useState<OrderReview | null>(null);
   const [reviewError, setReviewError] = useState<string | undefined>();
   const [depositing, setDepositing] = useState(false);
@@ -214,9 +215,10 @@ export function OrderTicket({
 
     submittingRef.current = true;
     setReviewError(undefined);
+    setSubmitStage(undefined);
     setSubmitting(true);
     try {
-      await onSubmit(review.input);
+      await onSubmit({ ...review.input, onProgress: setSubmitStage });
       setReview(null);
       setSubmitSuccess("Order submitted");
     } catch (error) {
@@ -224,6 +226,7 @@ export function OrderTicket({
     } finally {
       submittingRef.current = false;
       setSubmitting(false);
+      setSubmitStage(undefined);
     }
   }
 
@@ -600,6 +603,7 @@ export function OrderTicket({
           onClose={() => { if (!submittingRef.current) setReview(null); }}
           onConfirm={submitOrder}
           review={review}
+          stage={submitStage}
           submitting={submitting}
         />
       ) : null}
