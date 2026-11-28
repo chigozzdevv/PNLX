@@ -87,6 +87,7 @@ export class IntentsService {
             throw new Error("intent retry conflicts with accepted intent");
           }
           await this.persistConditionalPolicy(input);
+          await this.flush();
           return local;
         }
         const [, historicalMarginRootVerified, alreadyRegistered] = await settledInOrder([
@@ -250,7 +251,6 @@ export class IntentsService {
       ownerCommitment: ownerCommitment(input.intent.owner), marketId: input.intent.marketId,
     });
     if (policy) this.executor.store.addDelegatedConditionalPolicy(policy);
-    await (this.executor.store as { flush?: () => Promise<void> }).flush?.();
   }
 
   proveAndSubmit(input: ProveAndSubmitIntentInput, authenticated?: string): ProveAndSubmitIntentResult {

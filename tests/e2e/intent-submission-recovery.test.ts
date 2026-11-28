@@ -222,7 +222,8 @@ describe("prepared intent write-ahead recovery", () => {
     const service = new IntentsService(new ExecutorService({}, store), prover as never, onchain as never, env);
     await expect(service.submitDurable(input)).rejects.toThrow("disk unavailable");
     expect(submissions).toBe(0);
-    store.failAt = store.calls + 3;
+    // Fail the flush that runs before the journal is dropped.
+    store.failAt = store.calls + 2;
     await expect(service.submitDurable(input)).rejects.toThrow("disk unavailable");
     expect(submissions).toBe(1);
     expect(store.intents.size).toBe(1);
