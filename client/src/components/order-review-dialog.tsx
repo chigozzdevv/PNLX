@@ -34,7 +34,7 @@ interface OrderReviewDialogProps {
 const STAGE_LABELS: Record<TradeSubmitStage, string> = {
   done: "Order accepted",
   hashing: "Preparing order…",
-  matching: "Verifying on-chain…",
+  matching: "Registering on-chain…",
   proving: "Generating proof…",
   shielding: "Locking margin…",
   signing: "Authorizing…",
