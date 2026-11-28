@@ -45,11 +45,14 @@ import {
   normalizedSnapshotCounts,
   normalizedSnapshotPositionRoot,
   pruneNormalizedSnapshots,
+  pruneProtocolCheckpointHistory,
   readNormalizedSnapshot,
   recordProtocolCheckpointHistory,
   writeNormalizedSnapshot,
   type ProtocolCheckpointDocument,
 } from "@/shared/mongo/snapshot";
+
+const SAVE_DEBOUNCE_MS = 250;
 
 export interface ProtocolPersistenceStatus {
   error?: string;
@@ -72,6 +75,7 @@ export class MongoProtocolStore extends ProtocolStore {
   private pendingSave: Promise<void> = Promise.resolve();
   private persistenceFailure?: Error;
   private saveDepth = 0;
+  private saveTimer?: ReturnType<typeof setTimeout>;
   private version = 0;
 
   private constructor(
@@ -105,6 +109,11 @@ export class MongoProtocolStore extends ProtocolStore {
   }
 
   async flush(): Promise<void> {
+    if (this.saveTimer) {
+      clearTimeout(this.saveTimer);
+      this.saveTimer = undefined;
+      this.saveNow();
+    }
     await this.pendingSave;
   }
 
@@ -364,6 +373,15 @@ export class MongoProtocolStore extends ProtocolStore {
   }
 
   private queueSave(): void {
+    if (this.saveTimer) return;
+    this.saveTimer = setTimeout(() => {
+      this.saveTimer = undefined;
+      this.saveNow();
+    }, SAVE_DEBOUNCE_MS);
+    (this.saveTimer as { unref?: () => void }).unref?.();
+  }
+
+  private saveNow(): void {
     const snapshot = snapshotProtocolStore(this);
     const operation = this.pendingSave.then(() => this.saveSnapshot(snapshot));
     this.pendingSave = operation;
@@ -430,6 +448,12 @@ export class MongoProtocolStore extends ProtocolStore {
           version: nextVersion,
         }),
         pruneNormalizedSnapshots(
+          this.db,
+          this.baseCollection,
+          this.documentId,
+          nextVersion,
+        ),
+        pruneProtocolCheckpointHistory(
           this.db,
           this.baseCollection,
           this.documentId,

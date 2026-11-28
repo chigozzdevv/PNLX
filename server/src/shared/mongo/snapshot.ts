@@ -9,6 +9,7 @@ import {
 } from "@/shared/state/protocol-snapshot";
 
 export const NORMALIZED_PROTOCOL_FORMAT = "normalized-v1";
+export const NORMALIZED_HISTORY_RETENTION = 5_000;
 export const NORMALIZED_SNAPSHOT_RETENTION = 10;
 
 export const NORMALIZED_SNAPSHOT_FIELDS = [
@@ -338,6 +339,20 @@ export async function recordProtocolCheckpointHistory(
     { $setOnInsert: checkpoint },
     { upsert: true },
   );
+}
+
+export async function pruneProtocolCheckpointHistory(
+  db: Db,
+  baseCollection: string,
+  documentId: string,
+  currentVersion: number,
+  retention = NORMALIZED_HISTORY_RETENTION,
+): Promise<void> {
+  const minimumVersion = currentVersion - retention + 1;
+  if (minimumVersion <= 1) return;
+  await db.collection<ProtocolCheckpointHistoryDocument>(
+    normalizedCollectionName(baseCollection, "history"),
+  ).deleteMany({ documentId, version: { $lt: minimumVersion } });
 }
 
 export async function backupLegacyProtocolSnapshot(
