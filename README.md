@@ -1,6 +1,6 @@
-# PNLX (zkVM-Backed Private Perp DEX)
+# PNLX — Private Perpetual DEX
 
-PNLX is a perpetual futures DEX on Stellar Testnet. It uses commitment-based account state, off-chain matching verified by RISC Zero zkVM, and Soroban settlement.
+PNLX is a private perpetual DEX on Stellar Testnet. It uses commitment-based account state, off-chain matching verified by RISC Zero zkVM, and Soroban settlement.
 
 ## 1. Core Architecture
 
@@ -120,21 +120,9 @@ bun run prover:client
 bun run client:dev
 ```
 
-### 4.4 Hosted Domains
+### 4.4 RunPod Proof Worker
 
-For a release on `pnlx.trade`, set `NEXT_PUBLIC_PNLX_API_URL=https://api.pnlx.trade` before building the frontend. Keep the API's existing domain working during migration and allow both frontend domains:
-
-```sh
-PNLX_WEB_ORIGINS=https://pnlx.trade,https://www.pnlx.trade,https://www.pnl.family,https://pnl.family
-```
-
-Keep `NEXT_PUBLIC_PNLX_PROVER_URL=/api/prover` and the existing server-side `PNLX_PROVER_URL` upstream; a hosted Vercel frontend requires its reachable HTTPS upstream. Keep the old frontend accessible until users reconnect the same wallet on the new domain and verify their private balance and position details recover. Browser storage is separate for each origin; the backend network and storage scope stay unchanged.
-
-### 4.5 RunPod Proof Worker
-
-Batch proofs run on a RunPod Serverless GPU endpoint using `ghcr.io/chigozzdevv/pnlx-runpod-worker`. The `Publish RunPod worker` workflow builds the pinned guest and publishes `latest` and commit-specific image tags to GHCR when worker sources change on `main`.
-
-Keep the GHCR package private. For its first publish, add a repository secret named `GHCR_BOOTSTRAP_TOKEN` using a GitHub classic token scoped only to `write:packages`. After the package exists, grant this repository Actions `Write` access to the package, remove the bootstrap secret, and revoke that token. Subsequent workflow publishes use `GITHUB_TOKEN`. Add a separate classic token with only `read:packages` to RunPod's container registry credentials.
+Batch proofs run on a RunPod Serverless GPU endpoint using `ghcr.io/chigozzdevv/pnlx-runpod-worker`. The `Publish Runpod worker` workflow builds the pinned guest and publishes `latest` and commit-specific image tags to GHCR when worker sources change on `main`.
 
 Create the endpoint with: RTX 4090 (Secure Cloud), FlashBoot on, workers min 0 / max 2, 1800 s execution timeout, and `PNLX_WORKER_AUTH_TOKEN` in the endpoint environment. Then set in `.env`:
 
