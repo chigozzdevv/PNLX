@@ -8,7 +8,6 @@ import { TermsGate } from "@/components/terms-gate";
 import { LoadingDots } from "@/components/loading-dots";
 import { accountEquity } from "@/lib/account-equity";
 import { formatUsd, shortAddress } from "@/lib/format";
-import { APP_HOME_HREF } from "@/lib/app-url";
 import { saveSlippagePercent, useSlippagePercent } from "@/lib/trade-settings";
 import { useTradingData } from "@/lib/use-trading-data";
 import type { WalletSessionController } from "@/lib/use-wallet-session";
@@ -17,7 +16,7 @@ import type { AccountSnapshot } from "@/types/trading";
 export type AppView = "trade" | "portfolio" | "liquidity" | "points" | "rewards";
 
 const navItems: Array<{ href: string; id: AppView; label: string }> = [
-  { href: APP_HOME_HREF, id: "trade", label: "Trade" },
+  { href: "/", id: "trade", label: "Trade" },
   { href: "/portfolio", id: "portfolio", label: "Portfolio" },
   { href: "/liquidity", id: "liquidity", label: "Liquidity" },
   { href: "/points", id: "points", label: "Points" },
@@ -78,7 +77,7 @@ export function AppShell({
     <TermsGate className={`app-shell app-shell-${activeView} min-h-screen bg-[var(--surface-page)] text-[var(--text-primary)]`}>
       <header className="app-header sticky top-0 z-40 backdrop-blur-xl">
         <div className="app-header-inner flex min-w-0 items-center gap-3 md:gap-4">
-          <Link className="app-brand" href={APP_HOME_HREF} aria-label="PNLX home">
+          <Link className="app-brand" href="/" aria-label="PNLX home">
             <Image alt="PNLX" className="app-brand-logo" height={25} priority src="/pnlx-logo.png" width={138} />
           </Link>
 
